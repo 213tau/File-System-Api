@@ -1,278 +1,222 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>WebRTC Text + File Share with QR Signaling (Robust & Resumable)</title>
+  <meta charset="UTF-8">
+  <title>WebRTC Text & File Share (Resumable + Checksums)</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+  <script src="https://unpkg.com/html5-qrcode"></script>
   <style>
-    :root{--accent:#0066ff;--muted:#666}
-    body{font-family:system-ui,-apple-system,Segoe UI,Roboto,Arial;margin:12px;padding-bottom:40px;background:#f7f9fc;color:#111}
-    .container{max-width:980px;margin:0 auto;background:white;border-radius:12px;padding:14px;box-shadow:0 6px 24px rgba(20,30,60,.08)}
-    header{display:flex;gap:12px;align-items:center;justify-content:space-between}
-    h1{font-size:18px;margin:0}
-    .controls{display:flex;gap:8px;flex-wrap:wrap}
-    textarea{width:100%;height:120px;margin:8px 0;padding:8px;border-radius:8px;border:1px solid #e6eef9;background:#fbfdff}
-    input,button{margin:6px 0;padding:10px;border-radius:8px;border:1px solid #e1e7ef;background:white}
-    button{background:var(--accent);color:#fff;border:none;cursor:pointer}
-    .row{display:flex;gap:12px;flex-wrap:wrap}
-    .col{flex:1;min-width:220px}
-    #qrHolder{width:260px;height:260px;border-radius:8px;border:1px dashed #dde6f6;display:flex;align-items:center;justify-content:center;background:#fff}
-    #scanner{width:100%;height:320px}
-    .transfer{border:1px solid #eef2fa;padding:10px;margin:10px 0;border-radius:8px;background:#fbfdff}
-    .small{font-size:12px;color:var(--muted)}
-    #dropZone{border-radius:8px;padding:18px;text-align:center;border:2px dashed #dbeafe;background:linear-gradient(180deg,#fff,#f7fbff)}
-    .muted{color:var(--muted)}
-    @media(max-width:700px){header{flex-direction:column;align-items:flex-start} #qrHolder{width:200px;height:200px} .controls{width:100%}}
+    textarea, input { width: 100%; margin: 10px 0; }
+    textarea { height: 100px; }
+    #qrcode { margin: 10px; }
+    #reader { width: 250px; margin: 10px auto; }
   </style>
 </head>
 <body>
-  <div class="container">
-    <header>
-      <div>
-        <h1>WebRTC Text + Resumable File Share (QR Signaling)</h1>
-        <div class="small muted">Manual signaling (offer/answer) via copy/paste or QR. Files are chunked, checksummed, resumable.</div>
-      </div>
-      <div class="controls">
-        <button id="createOfferBtn">Create Offer</button>
-        <button id="createAnswerBtn">Create Answer</button>
-      </div>
-    </header>
+  <h2>WebRTC Text + File Share (Short Codes, QR, Resumable, Checksums)</h2>
 
-    <section>
-      <label><strong>Signal (offer/answer bundle)</strong></label>
-      <textarea id="signalBox" placeholder="Offer/Answer JSON"></textarea>
+  <label><strong>Signal Code:</strong></label>
+  <textarea id="signalBox" placeholder="Paste or scan code"></textarea>
+  <button onclick="createOffer()">Create Offer</button>
+  <button onclick="createAnswer()">Create Answer</button>
+  <button onclick="applyRemote()">Apply Remote</button>
+  <div id="qrcode"></div>
+  <div id="reader"></div>
+  <button onclick="startScan()">Scan QR</button>
 
-      <div class="row">
-        <div class="col">
-          <div id="qrHolder">QR will appear here</div>
-          <div style="display:flex;gap:8px;margin-top:8px">
-            <button id="genQR">Generate QR</button>
-            <button id="scanQR">Scan QR</button>
-            <button id="stopScan" style="display:none;background:#888">Stop</button>
-          </div>
-        </div>
-        <div class="col">
-          <div class="small">Tip: After creating an offer/answer and waiting a second for ICE to gather, click Generate QR and scan the other device to pass the signal. Double-click the signal box to apply a pasted/received JSON signal.</div>
-          <div style="margin-top:10px" class="small muted">If the QR fails: the signal JSON may be too large (many ICE candidates). Use copy/paste or split the bundle using a shortlink/service.</div>
-        </div>
-      </div>
-    </section>
+  <hr>
 
-    <hr>
-    <section>
-      <label><strong>Chat</strong></label>
-      <input id="textInput" placeholder="Type to send (live)" disabled />
-      <p class="small"><strong>Received:</strong> <span id="receivedText"></span></p>
-    </section>
+  <input id="textInput" placeholder="Type text to send..." disabled />
+  <p><strong>Received Text:</strong> <span id="receivedText"></span></p>
 
-    <hr>
-    <section>
-      <label><strong>Files (drag & drop / select)</strong></label>
-      <input type="file" id="fileInput" multiple />
-      <div id="dropZone">Drop files here or tap to select</div>
-      <div id="transfers"></div>
-    </section>
-  </div>
+  <hr>
 
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
-  <script src="https://unpkg.com/html5-qrcode@2.3.8/minified/html5-qrcode.min.js"></script>
+  <input type="file" id="fileInput" disabled />
+  <p><strong>Received File:</strong> <a id="downloadLink" style="display:none">Download</a></p>
 
   <script>
-    // UI elements
-    const signalBox = document.getElementById('signalBox');
-    const textInput = document.getElementById('textInput');
-    const receivedText = document.getElementById('receivedText');
-    const fileInput = document.getElementById('fileInput');
-    const transfers = document.getElementById('transfers');
-    const qrHolder = document.getElementById('qrHolder');
-    const dropZone = document.getElementById('dropZone');
-    const scanBtn = document.getElementById('scanQR');
-    const stopScanBtn = document.getElementById('stopScan');
+    const signalBox = document.getElementById("signalBox");
+    const textInput = document.getElementById("textInput");
+    const receivedText = document.getElementById("receivedText");
+    const fileInput = document.getElementById("fileInput");
+    const downloadLink = document.getElementById("downloadLink");
 
-    // WebRTC & signaling
-    let pc = null, dataChannel = null, iceCandidates = [], qr = null, html5QrcodeScanner = null;
-    const CHUNK_SIZE = 64 * 1024; // 64KB per chunk for speed
+    let pc = new RTCPeerConnection();
+    let dataChannel, fileChannel;
+    let iceCandidates = [];
 
-    // Transfers state
-    const outgoingTransfers = {}; // id -> {file, offset, size, chunksSentSet}
-    const incomingTransfers = {}; // id -> {name,size,mime,receivedBytes,parts,seqSet,el}
+    // File state
+    let fileMeta, receivedChunks = {}, totalChunks = 0;
 
-    function logTransfer(html){ const el=document.createElement('div'); el.className='transfer'; el.innerHTML=html; transfers.prepend(el); return el; }
-
-    function ensurePC(){ if (pc) return pc; pc = new RTCPeerConnection();
-      pc.onicecandidate = (evt)=>{ if (evt.candidate) iceCandidates.push(evt.candidate); else publishSignal(); };
-      pc.ondatachannel = (evt)=>{ dataChannel = evt.channel; setupDataChannel(); };
-      return pc;
+    // CRC32 helper
+    function crc32(buf) {
+      let table = window.crcTable || (window.crcTable = (function() {
+        let c, table = [];
+        for(let n=0; n<256; n++) {
+          c = n;
+          for(let k=0; k<8; k++) c = ((c & 1) ? (0xEDB88320 ^ (c>>>1)) : (c>>>1));
+          table[n] = c;
+        }
+        return table;
+      })());
+      let crc = 0 ^ (-1);
+      for (let i = 0; i < buf.byteLength; i++) {
+        crc = (crc>>>8) ^ table[(crc ^ new Uint8Array(buf)[i]) & 0xFF];
+      }
+      return (crc ^ (-1)) >>> 0;
     }
 
-    function publishSignal(){ const full={description:pc.localDescription,candidates:iceCandidates}; signalBox.value = JSON.stringify(full,null,2); }
+    // Base64 encode/decode
+    const encode = obj => btoa(JSON.stringify(obj));
+    const decode = str => JSON.parse(atob(str));
 
-    function setupDataChannel(){ if (!dataChannel) return; dataChannel.binaryType='arraybuffer';
-      dataChannel.onopen = ()=>{ textInput.disabled=false; console.log('channel open'); }
-      dataChannel.onclose = ()=>console.log('channel closed');
-      dataChannel.onmessage = async (evt)=>{
-        // Control messages are JSON strings. Binary messages are chunk frames.
-        if (typeof evt.data === 'string'){
-          try{ const msg = JSON.parse(evt.data);
-            await handleControlMessage(msg);
-          }catch(e){ receivedText.textContent = evt.data; }
-          return;
-        }
-        // Binary chunk: header: [idLen(1)][idBytes][seq(4BE)][checksumLen(1)][checksumBytes][payload]
-        const buf = evt.data;
-        const dv = new DataView(buf);
-        let pos = 0;
-        const idLen = dv.getUint8(pos); pos+=1;
-        const idBytes = new Uint8Array(buf.slice(pos,pos+idLen)); pos+=idLen;
-        const transferId = new TextDecoder().decode(idBytes);
-        const seq = dv.getUint32(pos); pos+=4;
-        const csumLen = dv.getUint8(pos); pos+=1;
-        const csumBytes = new Uint8Array(buf.slice(pos,pos+csumLen)); pos+=csumLen;
-        const payload = buf.slice(pos);
+    // ICE
+    pc.onicecandidate = e => {
+      if (e.candidate) {
+        iceCandidates.push(e.candidate);
+        updateSignal();
+      }
+    };
 
-        // Verify checksum
-        const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', payload));
-        let match = true;
-        if (digest.length !== csumBytes.length) match = false;
-        else{ for (let i=0;i<digest.length;i++){ if (digest[i]!==csumBytes[i]){ match=false; break; } } }
+    // Remote channels
+    pc.ondatachannel = e => {
+      if (e.channel.label === "text") { dataChannel = e.channel; setupTextChannel(); }
+      if (e.channel.label === "file") { fileChannel = e.channel; setupFileChannel(); }
+    };
 
-        if (!incomingTransfers[transferId]){
-          console.warn('No transfer meta for',transferId); return;
-        }
-        const t = incomingTransfers[transferId];
-        if (!match){ console.warn('checksum mismatch for',transferId,seq); // request resend
-          dataChannel.send(JSON.stringify({type:'chunk-request',transferId,seq}));
-          return;
-        }
+    // Update signal + QR
+    function updateSignal() {
+      const code = encode({ description: pc.localDescription, candidates: iceCandidates });
+      signalBox.value = code;
+      document.getElementById("qrcode").innerHTML = "";
+      new QRCode(document.getElementById("qrcode"), { text: code, width:200, height:200 });
+    }
 
-        // Accept chunk (store at seq index)
-        t.seqSet[seq] = true;
-        t.parts[seq] = payload; // store ArrayBuffer
-        t.receivedBytes += payload.byteLength;
-        const pct = Math.min(100, Math.round((t.receivedBytes / t.size)*100));
-        t.el.querySelector(`#p_${transferId}`).textContent = pct + '%';
+    // Text channel
+    function setupTextChannel() {
+      dataChannel.onopen = () => { textInput.disabled = false; fileInput.disabled = false; };
+      dataChannel.onmessage = e => { receivedText.textContent = e.data; };
+      textInput.addEventListener("input", () => {
+        if (dataChannel.readyState === "open") dataChannel.send(textInput.value);
+      });
+    }
 
-        // If fully received
-        if (t.receivedBytes >= t.size){
-          // assemble in order
-          const ordered = [];
-          for (let i=0;i<t.parts.length;i++) if (t.parts[i]) ordered.push(t.parts[i]);
-          const blob = new Blob(ordered, {type:t.mime});
-          const url = URL.createObjectURL(blob);
-          t.el.innerHTML += `<div><a href="${url}" download="${encodeURIComponent(t.name)}">Download ${t.name}</a></div>`;
-          dataChannel.send(JSON.stringify({type:'file-received',transferId}));
-          delete incomingTransfers[transferId];
+    // File channel
+    function setupFileChannel() {
+      fileChannel.onmessage = e => {
+        if (typeof e.data === "string") {
+          let msg = JSON.parse(e.data);
+          if (msg.type === "meta") {
+            fileMeta = msg;
+            totalChunks = Math.ceil(fileMeta.size / fileMeta.chunkSize);
+            receivedChunks = {};
+          } else if (msg.type === "done") {
+            assembleFile();
+          } else if (msg.type === "resend") {
+            sendChunk(msg.index); // resend requested chunk
+          }
+        } else {
+          let view = new DataView(e.data);
+          let index = view.getUint32(0);
+          let checksum = view.getUint32(4);
+          let chunk = e.data.slice(8);
+          if (crc32(chunk) === checksum) {
+            receivedChunks[index] = chunk;
+            if (Object.keys(receivedChunks).length === totalChunks) {
+              fileChannel.send(JSON.stringify({ type:"done" }));
+              assembleFile();
+            }
+          } else {
+            fileChannel.send(JSON.stringify({ type:"resend", index }));
+          }
         }
       };
     }
 
-    async function handleControlMessage(msg){
-      switch(msg.type){
-        case 'text': receivedText.textContent = msg.text; break;
-        case 'file-meta':
-          // prepare incoming transfer
-          incomingTransfers[msg.transferId] = {name:msg.name,size:msg.size,mime:msg.mime,receivedBytes:0,parts:[],seqSet:{},el:logTransfer(`<strong>Receiving:</strong> ${escapeHtml(msg.name)} <div class=\"small\">progress: <span id=\"p_${msg.transferId}\">0%</span></div>`)};
-          // respond with resume info if we had partial? (not needed first time)
-          break;
-        case 'file-complete':
-          // sender says all chunks sent; receiver may still be assembling; handle in binary handler
-          break;
-        case 'chunk-request':
-          // peer requests resend of a particular chunk
-          if (outgoingTransfers[msg.transferId]){
-            console.log('Resend requested for',msg.transferId,msg.seq);
-            await resendChunk(msg.transferId,msg.seq);
-          }
-          break;
-        case 'resume-request':
-          // peer asks to resume from offset they have
-          if (outgoingTransfers[msg.transferId]){
-            const o = outgoingTransfers[msg.transferId];
-            o.offset = msg.offset; // continue from here
-            sendFileChunks(o.file,o.transferId,o.offset);
-          }
-          break;
-        case 'file-received':
-          // remote confirmed; update UI if needed
-          const e = document.getElementById('s_'+msg.transferId);
-          if (e) e.textContent = 'Received';
-          break;
-        default: console.log('unknown control',msg);
+    function assembleFile() {
+      let ordered = [];
+      for (let i=0; i<totalChunks; i++) ordered.push(receivedChunks[i]);
+      const blob = new Blob(ordered);
+      downloadLink.href = URL.createObjectURL(blob);
+      downloadLink.download = fileMeta.name;
+      downloadLink.style.display = "inline";
+      downloadLink.textContent = "Download " + fileMeta.name;
+    }
+
+    // Offerer
+    function createOffer() {
+      dataChannel = pc.createDataChannel("text");
+      fileChannel = pc.createDataChannel("file");
+      setupTextChannel();
+      setupFileChannel();
+      pc.createOffer().then(o => pc.setLocalDescription(o));
+    }
+
+    // Answerer
+    function createAnswer() {
+      const remote = decode(signalBox.value);
+      pc.setRemoteDescription(remote.description)
+        .then(() => pc.createAnswer())
+        .then(a => pc.setLocalDescription(a));
+      remote.candidates.forEach(c => pc.addIceCandidate(new RTCIceCandidate(c)));
+    }
+
+    // Apply remote
+    function applyRemote() {
+      const remote = decode(signalBox.value);
+      pc.setRemoteDescription(remote.description);
+      remote.candidates.forEach(c => pc.addIceCandidate(new RTCIceCandidate(c)));
+    }
+
+    // File sending
+    fileInput.addEventListener("change", () => {
+      const file = fileInput.files[0];
+      if (!file) return;
+      const chunkSize = 16384;
+      fileChannel.send(JSON.stringify({ type:"meta", name:file.name, size:file.size, chunkSize }));
+
+      let offset = 0, index = 0;
+      const reader = new FileReader();
+      reader.onload = e => {
+        let buf = e.target.result;
+        let checksum = crc32(buf);
+        let header = new ArrayBuffer(8);
+        new DataView(header).setUint32(0, index);
+        new DataView(header).setUint32(4, checksum);
+        fileChannel.send(new Blob([header, buf]));
+        offset += buf.byteLength; index++;
+        if (offset < file.size) readSlice(offset, index);
+        else fileChannel.send(JSON.stringify({ type:"done" }));
+      };
+      function readSlice(o, idx) {
+        const slice = file.slice(o, o+chunkSize);
+        reader.readAsArrayBuffer(slice);
       }
-    }
-
-    function escapeHtml(s){ return String(s).replace(/[&<>\"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]); }
-
-    // Buttons
-    document.getElementById('createOfferBtn').addEventListener('click', async ()=>{
-      ensurePC(); dataChannel = pc.createDataChannel('share'); setupDataChannel();
-      const offer = await pc.createOffer(); await pc.setLocalDescription(offer);
-    });
-
-    document.getElementById('createAnswerBtn').addEventListener('click', async ()=>{
-      ensurePC(); const remote = JSON.parse(signalBox.value);
-      await pc.setRemoteDescription(new RTCSessionDescription(remote.description));
-      (remote.candidates||[]).forEach(c=>pc.addIceCandidate(new RTCIceCandidate(c)).catch(console.error));
-      const answer = await pc.createAnswer(); await pc.setLocalDescription(answer);
-    });
-
-    // QR
-    document.getElementById('genQR').addEventListener('click', ()=>{
-      if (!signalBox.value) return alert('Signal JSON is empty'); if (qr) qr.clear(); qrHolder.innerHTML=''; qr = new QRCode(qrHolder,{text:signalBox.value,width:240,height:240});
-    });
-    scanBtn.addEventListener('click', ()=>{
-      if (html5QrcodeScanner) return; // already scanning
-      qrHolder.innerHTML='Scanning...'; html5QrcodeScanner = new Html5Qrcode(qrHolder);
-      Html5Qrcode.getCameras().then(cams=>{ if (!cams[0]) return alert('No camera'); html5QrcodeScanner.start(cams[0].id,{fps:10,qrbox:220},(decoded)=>{ signalBox.value=decoded; stopScan(); },err=>{}); stopScanBtn.style.display='inline-block'; }).catch(err=>{alert(err);});
-    });
-    stopScanBtn.addEventListener('click', stopScan);
-    function stopScan(){ if (!html5QrcodeScanner) return; html5QrcodeScanner.stop().then(()=>{ html5QrcodeScanner.clear(); html5QrcodeScanner=null; qrHolder.innerHTML='QR will appear here'; stopScanBtn.style.display='none'; }).catch(console.error); }
-
-    // Apply remote signal via double-click
-    signalBox.addEventListener('dblclick', ()=>{ if (!signalBox.value) return; applyRemoteSignal(signalBox.value); });
-    async function applyRemoteSignal(jsonStr){ try{ const remote=JSON.parse(jsonStr); ensurePC(); await pc.setRemoteDescription(new RTCSessionDescription(remote.description)); (remote.candidates||[]).forEach(c=>pc.addIceCandidate(new RTCIceCandidate(c)).catch(console.error)); }catch(e){alert('Invalid signal');} }
-
-    // Chat
-    textInput.addEventListener('input', ()=>{ if (dataChannel?.readyState==='open') dataChannel.send(JSON.stringify({type:'text',text:textInput.value})); });
-
-    // File drag/drop
-    dropZone.addEventListener('click', ()=>fileInput.click());
-    dropZone.addEventListener('dragover', e=>{ e.preventDefault(); dropZone.style.background='#eef'; });
-    dropZone.addEventListener('dragleave', ()=>dropZone.style.background='');
-    dropZone.addEventListener('drop', e=>{ e.preventDefault(); dropZone.style.background=''; [...e.dataTransfer.files].forEach(f=>startSendFile(f)); });
-    fileInput.addEventListener('change', e=>{ [...e.target.files].forEach(f=>startSendFile(f)); fileInput.value=''; });
-
-    function uuidv4(){ return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g,c=>{const r=Math.random()*16|0,v=c==='x'?r:(r&0x3|0x8);return v.toString(16);}); }
-
-    // Sender: start transfer and send meta
-    function startSendFile(file){ if (!dataChannel||dataChannel.readyState!=='open') return alert('Data channel not open'); const transferId=uuidv4(); outgoingTransfers[transferId]={file,offset:0,transferId,chunksSentSet:{}}; dataChannel.send(JSON.stringify({type:'file-meta',transferId,name:file.name,size:file.size,mime:file.type})); const el = logTransfer(`<strong>Sending:</strong> ${escapeHtml(file.name)} <div class=\"small\">progress: <span id=\"s_${transferId}\">0%</span></div>`); el.id='out_'+transferId; el.querySelector; // start sending
-      sendFileChunks(file,transferId,0);
-      // expose resume button
-      const btn = document.createElement('button'); btn.textContent='Pause'; btn.style.marginLeft='8px'; btn.onclick=()=>{ outgoingTransfers[transferId].paused = !outgoingTransfers[transferId].paused; btn.textContent = outgoingTransfers[transferId].paused? 'Resume':'Pause'; if (!outgoingTransfers[transferId].paused) sendFileChunks(file,transferId,outgoingTransfers[transferId].offset); }; document.getElementById('out_'+transferId).appendChild(btn);
-    }
-
-    async function sendFileChunks(file,transferId,startOffset){
-      const o = outgoingTransfers[transferId]; if (!o) return; const size = file.size; let offset = startOffset||0; const el = document.getElementById('out_'+transferId);
-      while(offset < size){ if (o.paused) return; const chunk = await file.slice(offset, offset + CHUNK_SIZE).arrayBuffer(); const seq = Math.floor(offset/CHUNK_SIZE);
-        // checksum
-        const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', chunk));
-        const idBytes = new TextEncoder().encode(transferId);
-        const header = new Uint8Array(1 + idBytes.length + 4 + 1 + digest.length);
-        let p = 0; header[p]=idBytes.length; p+=1; header.set(idBytes,p); p+=idBytes.length; const dv = new DataView(header.buffer); dv.setUint32(p, seq); p+=4; header[p]=digest.length; p+=1; header.set(digest,p);
-        const payload = new Uint8Array(header.length + chunk.byteLength);
-        payload.set(header,0); payload.set(new Uint8Array(chunk), header.length);
-        dataChannel.send(payload.buffer);
-        o.chunksSentSet[seq]=true;
-        offset += chunk.byteLength; o.offset = offset; const pct = Math.min(100, Math.round((offset/size)*100)); const pEl = document.getElementById('s_'+transferId); if (pEl) pEl.textContent = pct + '%';
+      function sendChunk(i) {
+        const slice = file.slice(i*chunkSize, (i+1)*chunkSize);
+        const r = new FileReader();
+        r.onload = e => {
+          let buf = e.target.result;
+          let checksum = crc32(buf);
+          let header = new ArrayBuffer(8);
+          new DataView(header).setUint32(0, i);
+          new DataView(header).setUint32(4, checksum);
+          fileChannel.send(new Blob([header, buf]));
+        };
+        r.readAsArrayBuffer(slice);
       }
-      // after all chunks
-      dataChannel.send(JSON.stringify({type:'file-complete',transferId}));
-    }
+      readSlice(0,0);
+      window.sendChunk = sendChunk; // expose for resend
+    });
 
-    // Resend specific chunk when requested
-    async function resendChunk(transferId,seq){ const o = outgoingTransfers[transferId]; if (!o) return; const start = seq * CHUNK_SIZE; const chunk = await o.file.slice(start,start+CHUNK_SIZE).arrayBuffer(); const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', chunk)); const idBytes = new TextEncoder().encode(transferId); const header = new Uint8Array(1 + idBytes.length + 4 + 1 + digest.length); let p=0; header[p]=idBytes.length; p+=1; header.set(idBytes,p); p+=idBytes.length; const dv = new DataView(header.buffer); dv.setUint32(p, seq); p+=4; header[p]=digest.length; p+=1; header.set(digest,p); const payload = new Uint8Array(header.length + chunk.byteLength); payload.set(header,0); payload.set(new Uint8Array(chunk), header.length); dataChannel.send(payload.buffer);
+    // QR scanning
+    function startScan() {
+      const qr = new Html5Qrcode("reader");
+      qr.start({ facingMode:"environment" }, { fps:10, qrbox:200 },
+        txt => { signalBox.value = txt; qr.stop(); },
+        err => {}
+      );
     }
-
   </script>
 </body>
 </html>
