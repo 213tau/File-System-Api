@@ -1,93 +1,114 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
-  <meta name="theme-color" content="#317EFB"/>
-  <link rel="manifest" href="manifest.json" />
-  <link rel="icon" href="icons/icon-192.png" sizes="192x192">
-  <title>PWA File System API</title>
+  <meta charset="UTF-8">
+  <title>WebRTC Text Share - Advanced (No WebSocket)</title>
   <style>
-    body {
-      font-family: Arial, sans-serif;
-      margin: 20px;
-      background-color: #f4f4f4;
-      color: #333;
-      text-align: center;
-    }
-    textarea {
-      margin-top: 20px;
-      width: 90%;
-      max-width: 800px;
-      padding: 10px;
-      font-size: 16px;
-    }
-    button {
-      padding: 10px 20px;
-      margin: 10px;
-      font-size: 16px;
-      cursor: pointer;
-    }
+    textarea { width: 100%; height: 150px; margin: 10px 0; }
+    input { width: 100%; margin: 10px 0; }
   </style>
 </head>
 <body>
-  <h1>PWA File System API Demo</h1>
-  <button id="openFile">Open File</button>
-  <button id="saveFile">Save File</button>
-  <button id="downloadFile">Download</button>
-  <textarea id="textArea" rows="20" placeholder="File content will appear here..."></textarea>
+  <h2>WebRTC Text Share (Advanced - Manual Signaling)</h2>
+
+  <label><strong>Signal Exchange Box:</strong></label>
+  <textarea id="signalBox" placeholder="Paste offer/answer bundle here"></textarea>
+  <button onclick="createOffer()">Create Offer</button>
+  <button onclick="createAnswer()">Create Answer</button>
+  <button onclick="applyRemote()">Apply Remote Signal</button>
+
+  <hr>
+
+  <input id="textInput" placeholder="Type text to send..." />
+  <p><strong>Received:</strong> <span id="receivedText"></span></p>
 
   <script>
-    let fileHandle;
-    const textarea = document.getElementById('textArea');
+    const signalBox = document.getElementById("signalBox");
+    const textInput = document.getElementById("textInput");
+    const receivedText = document.getElementById("receivedText");
 
-    document.getElementById('openFile').addEventListener('click', async () => {
-      if ('showOpenFilePicker' in window) {
-        try {
-          [fileHandle] = await window.showOpenFilePicker();
-          const file = await fileHandle.getFile();
-          textarea.value = await file.text();
-        } catch (err) {
-          console.error('File open error:', err);
-        }
+    let pc = new RTCPeerConnection();
+    let dataChannel;
+    let iceCandidates = [];
+
+    // Collect local ICE candidates
+    pc.onicecandidate = (event) => {
+      if (event.candidate) {
+        iceCandidates.push(event.candidate);
       } else {
-        alert('File System Access API not supported. Use Download instead.');
+        // ICE gathering complete
+        console.log("ICE gathering complete.");
+        const fullSignal = {
+          description: pc.localDescription,
+          candidates: iceCandidates
+        };
+        signalBox.value = JSON.stringify(fullSignal, null, 2);
       }
-    });
+    };
 
-    document.getElementById('saveFile').addEventListener('click', async () => {
-      if ('showSaveFilePicker' in window) {
-        try {
-          if (!fileHandle) {
-            fileHandle = await window.showSaveFilePicker();
-          }
-          const writable = await fileHandle.createWritable();
-          await writable.write(textarea.value);
-          await writable.close();
-          alert('File saved!');
-        } catch (err) {
-          console.error('Save error:', err);
+    // Handle incoming data channel (for answerer)
+    pc.ondatachannel = event => {
+      dataChannel = event.channel;
+      setupDataChannel();
+    };
+
+    // Setup send/receive behavior
+    function setupDataChannel() {
+      dataChannel.onopen = () => {
+        console.log("Data channel is open.");
+        textInput.disabled = false;
+      };
+
+      dataChannel.onmessage = (event) => {
+        receivedText.textContent = event.data;
+      };
+
+      textInput.addEventListener("input", () => {
+        if (dataChannel.readyState === "open") {
+          dataChannel.send(textInput.value);
         }
-      } else {
-        alert('File System Access API not supported. Use Download instead.');
-      }
-    });
+      });
+    }
 
-    document.getElementById('downloadFile').addEventListener('click', () => {
-      const blob = new Blob([textarea.value], { type: 'text/plain' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = 'download.txt';
-      a.click();
-      URL.revokeObjectURL(url);
-    });
+    // Offerer: create offer and data channel
+    function createOffer() {
+      dataChannel = pc.createDataChannel("text");
+      setupDataChannel();
 
-    // Register Service Worker
-    if ('serviceWorker' in navigator) {
-      navigator.serviceWorker.register('service-worker.js')
-        .then(() => console.log('Service Worker registered'))
-        .catch(err => console.error('Service Worker registration failed:', err));
+      pc.createOffer()
+        .then(offer => pc.setLocalDescription(offer))
+        // ICE gathering will complete and signal will be shown automatically
+        .catch(console.error);
+    }
+
+    // Answerer: set remote offer, create answer
+    function createAnswer() {
+      const remote = JSON.parse(signalBox.value);
+      const remoteDesc = new RTCSessionDescription(remote.description);
+
+      pc.setRemoteDescription(remoteDesc)
+        .then(() => pc.createAnswer())
+        .then(answer => pc.setLocalDescription(answer))
+        // ICE gathering will complete and signal will be shown automatically
+        .catch(console.error);
+
+      // Apply remote ICE candidates
+      remote.candidates.forEach(candidate => {
+        pc.addIceCandidate(new RTCIceCandidate(candidate)).catch(console.error);
+      });
+    }
+
+    // Both: apply the remote signal (answer or offer with candidates)
+    function applyRemote() {
+      const remote = JSON.parse(signalBox.value);
+      const remoteDesc = new RTCSessionDescription(remote.description);
+
+      pc.setRemoteDescription(remoteDesc).catch(console.error);
+
+      // Add remote ICE candidates
+      remote.candidates.forEach(candidate => {
+        pc.addIceCandidate(new RTCIceCandidate(candidate)).catch(console.error);
+      });
     }
   </script>
 </body>
